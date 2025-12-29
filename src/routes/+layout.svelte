@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { supabase } from '$lib/supabase';
   import type { User } from '@supabase/supabase-js';
-  import '../app.css';
+  import './app.css';
 
   let user: User | null = null;
 

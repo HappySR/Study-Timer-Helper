@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { supabase } from '$lib/supabase';
   import type { User } from '@supabase/supabase-js';
   import type { StatsData } from '$lib/types';
@@ -11,13 +11,46 @@
   let weekTime = 0;
   let monthTime = 0;
   let yearTime = 0;
+  let updateInterval: number | undefined;
 
   onMount(async () => {
     await loadStats();
+    
+    // Update every 10 seconds
+    updateInterval = window.setInterval(() => {
+      loadStats();
+    }, 10000);
   });
+
+  onDestroy(() => {
+    if (updateInterval) clearInterval(updateInterval);
+  });
+
+  function getCurrentSessionTime(): number {
+    let currentSessionTime = 0;
+    const savedState = localStorage.getItem('timerState');
+    if (savedState) {
+      try {
+        const state = JSON.parse(savedState);
+        if (state.isRunning && state.startTime) {
+          const elapsedWhileClosed = Math.floor((Date.now() - state.startTime) / 1000);
+          currentSessionTime = (state.time || 0) + elapsedWhileClosed;
+        } else {
+          currentSessionTime = state.time || 0;
+        }
+      } catch (e) {
+        console.error('Error parsing timer state:', e);
+      }
+    }
+    return currentSessionTime;
+  }
 
   async function loadStats() {
     const now = new Date();
+    const today = now.toISOString().split('T')[0];
+    const currentSessionTime = getCurrentSessionTime();
+    
+    // Weekly stats
     const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
     const { data } = await supabase
@@ -28,14 +61,27 @@
       .order('date');
 
     if (data) {
-      weeklyStats = data.map(d => ({
-        date: new Date(d.date).toLocaleDateString('en-US', { weekday: 'short' }),
-        hours: parseFloat((d.total_time / 3600).toFixed(2))
-      }));
+      weeklyStats = data.map(d => {
+        const dateStr = d.date;
+        const timeToUse = dateStr === today 
+          ? (d.total_time || 0) + currentSessionTime 
+          : (d.total_time || 0);
+        
+        return {
+          date: new Date(d.date).toLocaleDateString('en-US', { weekday: 'short' }),
+          hours: parseFloat((timeToUse / 3600).toFixed(2))
+        };
+      });
 
-      weekTime = data.reduce((sum, d) => sum + d.total_time, 0);
+      weekTime = data.reduce((sum, d) => {
+        if (d.date === today) {
+          return sum + (d.total_time || 0) + currentSessionTime;
+        }
+        return sum + (d.total_time || 0);
+      }, 0);
     }
 
+    // Monthly stats
     const monthAgo = new Date(now.getFullYear(), now.getMonth(), 1);
     const { data: monthData } = await supabase
       .from('timer_sessions')
@@ -45,23 +91,41 @@
       .order('date');
 
     if (monthData) {
-      monthlyStats = monthData.map(d => ({
-        date: new Date(d.date).getDate().toString(),
-        hours: parseFloat((d.total_time / 3600).toFixed(2))
-      }));
+      monthlyStats = monthData.map(d => {
+        const dateStr = d.date;
+        const timeToUse = dateStr === today 
+          ? (d.total_time || 0) + currentSessionTime 
+          : (d.total_time || 0);
+        
+        return {
+          date: new Date(d.date).getDate().toString(),
+          hours: parseFloat((timeToUse / 3600).toFixed(2))
+        };
+      });
 
-      monthTime = monthData.reduce((sum, d) => sum + d.total_time, 0);
+      monthTime = monthData.reduce((sum, d) => {
+        if (d.date === today) {
+          return sum + (d.total_time || 0) + currentSessionTime;
+        }
+        return sum + (d.total_time || 0);
+      }, 0);
     }
 
+    // Yearly stats
     const yearAgo = new Date(now.getFullYear(), 0, 1);
     const { data: yearData } = await supabase
       .from('timer_sessions')
-      .select('total_time')
+      .select('date, total_time')
       .eq('user_id', user.id)
       .gte('date', yearAgo.toISOString().split('T')[0]);
 
     if (yearData) {
-      yearTime = yearData.reduce((sum, d) => sum + d.total_time, 0);
+      yearTime = yearData.reduce((sum, d) => {
+        if (d.date === today) {
+          return sum + (d.total_time || 0) + currentSessionTime;
+        }
+        return sum + (d.total_time || 0);
+      }, 0);
     }
   }
 
@@ -248,7 +312,9 @@
         </div>
         <div class="text-center p-4 bg-gray-50 rounded-lg">
           <div class="text-3xl font-bold text-orange-600 mb-1">
-            {monthTime > 0 ? Math.round(monthTime / monthlyStats.filter(s => s.hours > 0).length / 3600 * 10) / 10 : 0}h
+            {monthlyStats.filter(s => s.hours > 0).length > 0 
+              ? Math.round(monthTime / monthlyStats.filter(s => s.hours > 0).length / 3600 * 10) / 10 
+              : 0}h
           </div>
           <div class="text-sm text-gray-600">Avg per Active Day</div>
         </div>

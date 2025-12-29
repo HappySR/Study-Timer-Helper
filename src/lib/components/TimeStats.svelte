@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { supabase } from '$lib/supabase';
   import type { User } from '@supabase/supabase-js';
 
@@ -8,9 +8,19 @@
   let weekTime = 0;
   let monthTime = 0;
   let yearTime = 0;
+  let updateInterval: number | undefined;
 
   onMount(async () => {
     await calculateTimeAggregates();
+    
+    // Update every 10 seconds while component is mounted
+    updateInterval = window.setInterval(() => {
+      calculateTimeAggregates();
+    }, 10000);
+  });
+
+  onDestroy(() => {
+    if (updateInterval) clearInterval(updateInterval);
   });
 
   async function calculateTimeAggregates() {
@@ -19,34 +29,69 @@
     const monthAgo = new Date(now.getFullYear(), now.getMonth(), 1);
     const yearAgo = new Date(now.getFullYear(), 0, 1);
 
+    const today = now.toISOString().split('T')[0];
+
+    // Get current session time from localStorage
+    let currentSessionTime = 0;
+    const savedState = localStorage.getItem('timerState');
+    if (savedState) {
+      try {
+        const state = JSON.parse(savedState);
+        if (state.isRunning && state.startTime) {
+          const elapsedWhileClosed = Math.floor((Date.now() - state.startTime) / 1000);
+          currentSessionTime = (state.time || 0) + elapsedWhileClosed;
+        } else {
+          currentSessionTime = state.time || 0;
+        }
+      } catch (e) {
+        console.error('Error parsing timer state:', e);
+      }
+    }
+
     const { data: weekData } = await supabase
       .from('timer_sessions')
-      .select('total_time')
+      .select('total_time, date')
       .eq('user_id', user.id)
       .gte('date', weekAgo.toISOString().split('T')[0]);
 
     if (weekData) {
-      weekTime = weekData.reduce((sum, d) => sum + (d.total_time || 0), 0);
+      weekTime = weekData.reduce((sum, d) => {
+        // If this is today's data, add current session time
+        if (d.date === today) {
+          return sum + (d.total_time || 0) + currentSessionTime;
+        }
+        return sum + (d.total_time || 0);
+      }, 0);
     }
 
     const { data: monthData } = await supabase
       .from('timer_sessions')
-      .select('total_time')
+      .select('total_time, date')
       .eq('user_id', user.id)
       .gte('date', monthAgo.toISOString().split('T')[0]);
 
     if (monthData) {
-      monthTime = monthData.reduce((sum, d) => sum + (d.total_time || 0), 0);
+      monthTime = monthData.reduce((sum, d) => {
+        if (d.date === today) {
+          return sum + (d.total_time || 0) + currentSessionTime;
+        }
+        return sum + (d.total_time || 0);
+      }, 0);
     }
 
     const { data: yearData } = await supabase
       .from('timer_sessions')
-      .select('total_time')
+      .select('total_time, date')
       .eq('user_id', user.id)
       .gte('date', yearAgo.toISOString().split('T')[0]);
 
     if (yearData) {
-      yearTime = yearData.reduce((sum, d) => sum + (d.total_time || 0), 0);
+      yearTime = yearData.reduce((sum, d) => {
+        if (d.date === today) {
+          return sum + (d.total_time || 0) + currentSessionTime;
+        }
+        return sum + (d.total_time || 0);
+      }, 0);
     }
   }
 

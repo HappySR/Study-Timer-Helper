@@ -5,6 +5,7 @@ export interface Task {
   type: 'imperative' | 'mandatory';
   completed: boolean;
   created_at?: string;
+  last_reset?: string; // Add this field
 }
 
 export interface TimerSession {

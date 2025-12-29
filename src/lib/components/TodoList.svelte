@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { supabase } from '$lib/supabase';
   import type { User } from '@supabase/supabase-js';
   import type { Task } from '$lib/types';
@@ -15,17 +15,76 @@
 
   let mandatoryTasks: Task[] = [];
   let newTask = '';
+  let checkInterval: number | undefined;
 
   onMount(async () => {
     await loadTasks();
+    await checkAndResetTasks();
+    
+    // Check every minute for day change
+    checkInterval = window.setInterval(() => {
+      checkAndResetTasks();
+    }, 60000);
   });
+
+  onDestroy(() => {
+    if (checkInterval) clearInterval(checkInterval);
+  });
+
+  async function checkAndResetTasks() {
+    const today = new Date().toISOString().split('T')[0];
+    
+    // Check imperative tasks in localStorage
+    const lastResetImperative = localStorage.getItem('lastResetImperative');
+    if (lastResetImperative !== today) {
+      // Reset imperative tasks
+      imperativeTasks = imperativeTasks.map(t => ({ ...t, completed: false }));
+      localStorage.setItem('lastResetImperative', today);
+    } else {
+      // Load saved state
+      const savedImperative = localStorage.getItem('imperativeTasks');
+      if (savedImperative) {
+        try {
+          imperativeTasks = JSON.parse(savedImperative);
+        } catch (e) {
+          console.error('Error parsing imperative tasks:', e);
+        }
+      }
+    }
+
+    // Check mandatory tasks in database
+    const { data: resetData } = await supabase
+      .from('tasks')
+      .select('last_reset')
+      .eq('user_id', user.id)
+      .eq('type', 'mandatory')
+      .limit(1)
+      .single();
+
+    const lastResetMandatory = resetData?.last_reset?.split('T')[0];
+    
+    if (lastResetMandatory !== today) {
+      // Reset all mandatory tasks
+      await supabase
+        .from('tasks')
+        .update({ 
+          completed: false,
+          last_reset: new Date().toISOString()
+        })
+        .eq('user_id', user.id)
+        .eq('type', 'mandatory');
+      
+      await loadTasks();
+    }
+  }
 
   async function loadTasks() {
     const { data } = await supabase
       .from('tasks')
       .select('*')
       .eq('user_id', user.id)
-      .eq('type', 'mandatory');
+      .eq('type', 'mandatory')
+      .order('created_at');
 
     if (data) {
       mandatoryTasks = data;
@@ -37,6 +96,8 @@
       imperativeTasks = imperativeTasks.map(t =>
         t.id === task.id ? { ...t, completed: !t.completed } : t
       );
+      // Save to localStorage
+      localStorage.setItem('imperativeTasks', JSON.stringify(imperativeTasks));
     } else {
       mandatoryTasks = mandatoryTasks.map(t =>
         t.id === task.id ? { ...t, completed: !t.completed } : t
@@ -58,7 +119,8 @@
         user_id: user.id,
         text: newTask,
         type: 'mandatory',
-        completed: false
+        completed: false,
+        last_reset: new Date().toISOString()
       })
       .select()
       .single();

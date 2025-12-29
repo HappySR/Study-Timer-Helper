@@ -7,12 +7,12 @@
 
   let time = 0;
   let isRunning = false;
-  let interval: NodeJS.Timeout | undefined;
+  let interval: number | undefined;
   let lastSave = Date.now();
+  let sessionStartTime = 0;
 
   onMount(async () => {
     await loadTimerData();
-
     window.addEventListener('beforeunload', handleBeforeUnload);
   });
 
@@ -24,6 +24,30 @@
 
   async function loadTimerData() {
     const today = new Date().toISOString().split('T')[0];
+    
+    // Check localStorage FIRST for any saved state
+    const savedState = localStorage.getItem('timerState');
+    let localTime = 0;
+    let shouldAutoStart = false;
+    
+    if (savedState) {
+      try {
+        const state = JSON.parse(savedState);
+        if (state.isRunning && state.startTime) {
+          // Timer was running - calculate elapsed time
+          const elapsedWhileClosed = Math.floor((Date.now() - state.startTime) / 1000);
+          localTime = (state.time || 0) + elapsedWhileClosed;
+          shouldAutoStart = true;
+        } else {
+          // Timer was paused - use the saved time directly
+          localTime = state.time || 0;
+        }
+      } catch (e) {
+        console.error('Error parsing timer state:', e);
+      }
+    }
+    
+    // Load from Supabase
     const { data } = await supabase
       .from('timer_sessions')
       .select('*')
@@ -31,8 +55,16 @@
       .eq('date', today)
       .single();
 
-    if (data) {
-      time = data.current_time || 0;
+    // Use the greater value between localStorage and database
+    if (data && data.current_time > localTime) {
+      time = data.current_time;
+    } else {
+      time = localTime;
+    }
+
+    // Auto-start if it was running
+    if (shouldAutoStart) {
+      startTimer();
     }
   }
 
@@ -47,7 +79,6 @@
       .single();
 
     const previousTotal = existing?.total_time || 0;
-    const newTotal = previousTotal + time;
 
     await supabase
       .from('timer_sessions')
@@ -55,25 +86,56 @@
         user_id: user.id,
         date: today,
         current_time: time,
-        total_time: newTotal
+        total_time: previousTotal + time
       });
+
+    // Save to localStorage
+    localStorage.setItem('timerState', JSON.stringify({
+      time,
+      isRunning,
+      startTime: isRunning ? sessionStartTime : 0
+    }));
+  }
+
+  function startTimer() {
+    sessionStartTime = Date.now();
+    isRunning = true;
+    
+    interval = window.setInterval(() => {
+      time++;
+      
+      if (Date.now() - lastSave > 10000) {
+        saveTimerData();
+        lastSave = Date.now();
+      }
+    }, 1000);
+
+    // Save state immediately
+    localStorage.setItem('timerState', JSON.stringify({
+      time,
+      isRunning: true,
+      startTime: sessionStartTime
+    }));
+  }
+
+  function stopTimer() {
+    if (interval) clearInterval(interval);
+    isRunning = false;
+    saveTimerData();
+    
+    localStorage.setItem('timerState', JSON.stringify({
+      time,
+      isRunning: false,
+      startTime: 0
+    }));
   }
 
   function toggleTimer() {
     if (isRunning) {
-      clearInterval(interval);
-      saveTimerData();
+      stopTimer();
     } else {
-      interval = setInterval(() => {
-        time++;
-        
-        if (Date.now() - lastSave > 10000) {
-          saveTimerData();
-          lastSave = Date.now();
-        }
-      }, 1000);
+      startTimer();
     }
-    isRunning = !isRunning;
   }
 
   function handleBeforeUnload() {
@@ -98,7 +160,7 @@
     {formatTime(time)}
   </div>
   <button
-    onclick={toggleTimer}
+    on:click={toggleTimer}
     class="{isRunning ? 'bg-yellow-500 hover:bg-yellow-600' : 'bg-green-500 hover:bg-green-600'} text-white px-8 py-4 rounded-lg text-xl flex items-center gap-3 mx-auto transition"
   >
     {#if isRunning}
